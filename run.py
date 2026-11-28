@@ -265,6 +265,15 @@ rc, _ = _run(
 )
 detail_path = cwd / "output" / f"threads_detail_{run_mmdd}.json"
 detail_rows = _load_json_list(detail_path)
+from fetch_threads_detail import is_excluded_detail
+excluded_tids = {str(row.get("tid")) for row in detail_rows if is_excluded_detail(row)}
+if excluded_tids:
+    filtered_posts = [post for post in filtered_posts if str(post.get("tid")) not in excluded_tids]
+    settings.FILTERED_PATH.write_text(json.dumps(filtered_posts, ensure_ascii=False, indent=2), encoding="utf-8")
+    log(f"  已剔除无有效正文帖子 {len(excluded_tids)} 条")
+if not filtered_posts:
+    log("  剔除后无有效帖子，结束本轮")
+    raise SystemExit(14)
 expected_tids = {str(post.get("tid")) for post in filtered_posts if post.get("tid")}
 detail_ok = {
     str(row.get("tid"))

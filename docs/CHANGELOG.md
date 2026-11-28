@@ -1,6 +1,12 @@
 ## [Unreleased]
 
+### Fixed (2026-11-28)
+- **无效帖子自动剔除**：论坛提示页或无有效正文的详情记录标记为 `excluded: true`，抓取继续处理后续帖子；续跑识别该标记及旧版同类错误，不再重复请求。生成端按 tid 排除这些帖子，主流程覆盖率按剩余帖子计算；网络故障、WAF 和其他缺失正文仍保留失败保护。全部剔除时结束本轮，不调用 LLM。
+- **HTML 概览精简**：公众号预览版和粘贴版不再显示“数据源：flyert.com.cn 信用卡版块”，保留讨论总数和分类统计；已有 HTML 需重新生成才生效。
+- **验证**：17 项本地回归测试通过，覆盖异常页后继续抓取、缓存跳过、旧错误兼容、网络失败保护、LLM 输入过滤及两种 HTML 输出；4 个修改脚本通过语法检查。
+
 ### Operations
+- **`run.bat` 实时进度与日志**：移除整段输出临时文件重定向，改为运行期间同步显示并写入 `logs/run_YYYYMMDD_HHMM.log`；父、子 Python 均启用无缓冲输出，避免抓取进度直到脚本结束才出现。
 - **论坛抓取与日常运行（2026-11-02）**：列表地址为 `https://www.flyert.com`，Edge CDP 为 `http://127.0.0.1:9333`。先运行 `启动飞客浏览器.bat`，再依次运行 `run.bat` 和 `微信发布.bat`；列表与详情统一经 Edge CDP 抓取。`微信发布.bat` 生成公众号编辑器 HTML，不会自动提交文章。
 - **建议的省时降级顺序**：① 启动 Edge 并运行 `run.bat`；② 详情失败时运行 `run.bat --resume`，自动保存失败帖 HTML 并离线解析；③ 自动补抓后详情仍不足 80% 时停止，不轮换域名/客户端或重复运行绕过共享冷却。
 - **HTML 自动离线续跑（2026-10-31）**：`run.bat 晚报 --resume` 按当天的 `links_MMDD_failed.json` 自动调用 `save_failed_details.py`，将帖子 DOM 保存到 `output/manual_html/{tid}.html`，再由 `parse_saved_details.py` 解析并合并到 `threads_detail_MMDD.json`；达到 80% 详情覆盖率即可继续后续日报生成。手工小样本可使用 `--limit 1` 验证。

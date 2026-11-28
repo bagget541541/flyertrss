@@ -141,6 +141,14 @@ def find_latest_links(out_dir: Path) -> Path:
     return max(cands, key=lambda path: path.stat().st_mtime)
 
 
+def is_excluded_detail(row):
+    """Recognize terminal invalid pages, including errors saved by older runs."""
+    return not row.get("content", "").strip() and (
+        row.get("excluded") is True
+        or row.get("error") == "论坛返回提示信息页，未取得帖子正文或统计"
+    )
+
+
 def save_rows(path: Path, rows):
     """原子写入，WAF/中断时保留已抓成功的详情。"""
     from flyert_access import read_json
@@ -192,7 +200,7 @@ def main() -> int:
             existing = []
     by_tid = {str(row.get("tid")): row for row in existing if row.get("tid")}
     out = []
-    ok = fail = 0
+    ok = fail = skipped = 0
     total = len(links)
     requested = 0
     cookie_file = None
@@ -204,6 +212,11 @@ def main() -> int:
                          settings.BASE_URL, url)
         tid = it.get("tid", "")
         cached = by_tid.get(str(tid), {})
+        if is_excluded_detail(cached):
+            out.append(dict(cached, excluded=True))
+            skipped += 1
+            print(f"[{i}/{total}] 剔除 {tid}: 无有效正文（缓存）")
+            continue
         if cached.get("content", "").strip():
             out.append(cached)
             ok += 1
@@ -235,7 +248,15 @@ def main() -> int:
                 break
             d = parse_detail(html, url)
             if is_invalid_detail(d) or not d.get("content", "").strip():
-                raise ValueError("论坛返回提示信息页，未取得帖子正文或统计")
+                skipped += 1
+                out.append({"tid": tid, "title": it.get("title", ""), "url": url,
+                            "excluded": True, "error": "论坛返回提示信息页，未取得帖子正文或统计",
+                            "content": ""})
+                print(f"[{i}/{total}] 剔除 {tid}: 论坛提示页或无有效正文，继续后续帖子")
+                save_rows(out_path, out)
+                if i < total:
+                    time.sleep(random.uniform(MIN_DELAY, MAX_DELAY))
+                continue
             # The list snapshot is the canonical title for this run. A detail
             # page title can contain site suffixes or stale/misdecoded text.
             if it.get("title"):
@@ -249,7 +270,8 @@ def main() -> int:
         except AccessPaused as exc:
             print(f"[暂停] {exc}")
             save_rows(out_path, out)
-            completed = {str(row.get("tid")) for row in out if row.get("content", "").strip()}
+            completed = {str(row.get("tid")) for row in out
+                         if row.get("content", "").strip() or is_excluded_detail(row)}
             missing = [str(item.get("tid")) for item in links if str(item.get("tid")) not in completed]
             print(f"[续跑] 待补抓 tid ({len(missing)}): {','.join(missing)}")
             if args.print_path:
@@ -278,20 +300,22 @@ def main() -> int:
 
         # 每条成功/失败都落盘，下一次只请求缺失 tid。
         save_rows(out_path, out)
-    if ok == total and cooldown_path.exists():
+    if ok + skipped == total and cooldown_path.exists():
         cooldown_path.unlink()
     save_rows(out_path, out)
     if args.print_path:
         print(out_path)
     else:
         missing = [str(it.get("tid")) for it in links
+                   if not any(str(row.get("tid")) == str(it.get("tid")) and is_excluded_detail(row)
+                              for row in out)
                    if not by_tid.get(str(it.get("tid")), {}).get("content", "").strip()
                    and not any(str(row.get("tid")) == str(it.get("tid")) and row.get("content", "").strip()
                                for row in out)]
-        print(f"\n[OK] OK={ok} FAIL={fail} -> {out_path}")
+        print(f"\n[OK] OK={ok} EXCLUDED={skipped} FAIL={fail} -> {out_path}")
         if missing:
             print(f"[续跑] 待补抓 tid ({len(missing)}): {','.join(missing)}")
-    return 0 if ok == total else 2
+    return 0 if ok + skipped == total else 2
 
 
 main = guarded_main(main)

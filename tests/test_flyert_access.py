@@ -102,10 +102,38 @@ class AccessTests(unittest.TestCase):
         saved = access.read_json(self.root / "threads_detail_0101.json")
         self.assertTrue(any(row["tid"] == "2" and row["content"] == "keep me" for row in saved))
 
-    def test_partial_details_return_failure(self):
+    def test_invalid_page_is_excluded_and_resume_does_not_request_it(self):
         access.write_json(self.root / "threads_detail_0101.json", [{"tid": "1", "content": "cached body"}])
         with patch.object(detail, "curl_fetch", return_value=b"<title>unavailable</title>"), patch.object(detail.time, "sleep"):
-            self.assertEqual(self.call_detail([{"tid": "1", "url": "cached"}, {"tid": "2", "url": "https://www.flyert.com.cn/forum.php?tid=2"}]), 2)
+            links = [{"tid": "1", "url": "cached"}, {"tid": "2", "url": "https://www.flyert.com.cn/forum.php?tid=2"}]
+            self.assertEqual(self.call_detail(links), 0)
+        saved = access.read_json(self.root / "threads_detail_0101.json")
+        self.assertTrue(detail.is_excluded_detail(saved[1]))
+        with patch.object(detail, "curl_fetch") as request:
+            self.assertEqual(self.call_detail(links), 0)
+            request.assert_not_called()
+
+    def test_prompt_page_does_not_stop_following_valid_thread(self):
+        pages = ["<title>提示信息 - 飞客论坛</title>",
+                 "<title>正常帖子</title><td id='postmessage_2'>有效正文</td>"]
+        links = [{"tid": str(tid), "url": f"https://www.flyert.com.cn/forum.php?tid={tid}"}
+                 for tid in (1, 2)]
+        with patch.object(detail, "curl_fetch", side_effect=pages), patch.object(detail.time, "sleep"):
+            self.assertEqual(self.call_detail(links), 0)
+        saved = access.read_json(self.root / "threads_detail_0101.json")
+        self.assertTrue(detail.is_excluded_detail(saved[0]))
+        self.assertEqual(saved[1]["content"], "有效正文")
+
+    def test_network_error_still_returns_failure(self):
+        with patch.object(detail, "curl_fetch", side_effect=TimeoutError("timeout")):
+            self.assertEqual(self.call_detail([{"tid": "1", "url": "https://www.flyert.com.cn/forum.php?tid=1"}]), 2)
+
+    def test_legacy_invalid_error_is_excluded_without_request(self):
+        access.write_json(self.root / "threads_detail_0101.json", [{
+            "tid": "1", "content": "", "error": "论坛返回提示信息页，未取得帖子正文或统计"}])
+        with patch.object(detail, "curl_fetch") as request:
+            self.assertEqual(self.call_detail([{"tid": "1", "url": "cached"}]), 0)
+            request.assert_not_called()
 
     def test_unicode_chrome_response_preserves_chinese_title(self):
         html = "<html><head><title>一文说清招行万事达人民币借记卡 - 飞客论坛</title></head><body><td id='postmessage_1'>中文正文内容</td><td id='postmessage_2'>回复内容</td></body></html>"

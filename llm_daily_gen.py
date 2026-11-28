@@ -1090,6 +1090,7 @@ def main() -> int:
 
     # 加载帖子详情（首楼内容）作为点评依据
     details: dict[str, dict] = {}
+    excluded_tids = set()
     detail_path = None
     if args.detail:
         detail_path = Path(args.detail)
@@ -1097,12 +1098,22 @@ def main() -> int:
         detail_path = Path(args.out_dir) / links_path.name.replace("links_", "threads_detail_", 1)
     if detail_path and detail_path.exists():
         try:
+            from fetch_threads_detail import is_excluded_detail
             for it in json.loads(detail_path.read_text(encoding="utf-8")):
+                if is_excluded_detail(it):
+                    excluded_tids.add(str(it.get("tid")))
                 if it.get("tid") and it.get("content", "").strip() and not it.get("error"):
                     details[str(it["tid"])] = it
         except Exception as e:
             print(f"[!] 详情加载失败（忽略）: {e}", file=sys.stderr)
 
+    links = [it for it in links if str(it.get("tid", "")) not in excluded_tids]
+    today_tids = {str(it.get("tid")) for it in links if it.get("tid")}
+    if excluded_tids:
+        print(f"[OK] 已剔除无有效正文帖子 {len(excluded_tids)} 条")
+    if not links:
+        print("[-] 剔除后无有效帖子，结束本轮，不调用 LLM。", file=sys.stderr)
+        return 1
     missing_details = [str(it.get("tid", "")) for it in links if str(it.get("tid", "")) not in details]
     if missing_details:
         print(f"[-] 缺少 {len(missing_details)} 条有效正文，停止调用 LLM；请冷却后补抓详情。", file=sys.stderr)

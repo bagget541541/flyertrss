@@ -540,7 +540,7 @@ def _rebuild_meta(daily: dict) -> str:
     total = sum(counts.values())
     parts = [f"{name} {counts[name]} 条" for name in order if counts.get(name)]
     parts.extend(f"{name} {n} 条" for name, n in counts.items() if name not in order)
-    return f"共 {total} 条讨论 | {' / '.join(parts)} | 数据源：flyert.com.cn 信用卡版块"
+    return f"共 {total} 条讨论 | {' / '.join(parts)}"
 
 
 # ── HTML 生成 ─────────────────────────────────────────────────────
