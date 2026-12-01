@@ -44,11 +44,6 @@ import sys
 from datetime import date
 from pathlib import Path
 
-try:
-    from publishing_helpers import gen_editor_note
-except Exception:  # 独立运行时降级
-    gen_editor_note = None
-
 # ── 银行→主色 映射（扫读时一眼区分）────────────────────────────────
 BANK_COLOR = {
     "工商银行": "#dc2626", "工行": "#dc2626", "工银": "#dc2626",
@@ -258,25 +253,33 @@ def parse_daily(md: str) -> dict:
     if cur_section:
         daily["sections"].append(cur_section)
 
-    # Enrich ranked items from later detail cards by URL.
-    posts_by_url = {
-        p.get("url"): p
-        for s in daily["sections"]
-        for p in s["posts"]
-        if p.get("url")
-    }
-    posts_by_title = {
-        re.sub(r"\s+", "", (p.get("title") or p.get("summary") or "").strip()): p
-        for s in daily["sections"]
-        for p in s["posts"]
-        if p.get("url")
-    }
+    # Match thread identity, not URL spelling or rewritten display titles.
+    # Only detail cards may supply notes; a ranked item must not match itself.
+    details = [
+        post for section in daily["sections"] for post in section["posts"]
+        if not post.get("is_list_item")
+    ]
+    posts_by_tid = {}
+    posts_by_url = {}
+    posts_by_title = {}
+    for detail in details:
+        tid = _thread_tid(detail.get("url", ""))
+        # Prefer an actual note if duplicate detail cards exist.
+        if tid and (tid not in posts_by_tid or detail.get("note")):
+            posts_by_tid[tid] = detail
+        if detail.get("url"):
+            posts_by_url[detail["url"]] = detail
+        key = re.sub(r"\s+", "", (detail.get("title") or detail.get("summary") or "").strip())
+        if key:
+            posts_by_title[key] = detail
     for section in daily["sections"]:
         for post in section["posts"]:
             if not post.get("is_list_item"):
                 continue
-            detail = posts_by_url.get(post.get("url"))
-            if detail is None:
+            tid = _thread_tid(post.get("url", ""))
+            detail = posts_by_tid.get(tid) if tid else posts_by_url.get(post.get("url"))
+            # A known tid must never borrow a note from a different thread.
+            if detail is None and not tid:
                 key = re.sub(r"\s+", "", (post.get("title") or "").strip())
                 detail = posts_by_title.get(key)
             if detail:
@@ -306,8 +309,7 @@ def parse_daily(md: str) -> dict:
             seen_hot = True
         posts = []
         for post in section["posts"]:
-            match = re.search(r"tid=(\d+)", post.get("url", ""))
-            tid = match.group(1) if match else ""
+            tid = _thread_tid(post.get("url", ""))
             if tid and tid in seen_tids:
                 continue
             if tid:
@@ -444,6 +446,12 @@ def _parse_post_note(line: str, post: dict) -> None:
     body = body[1:].strip() if body.startswith("💬") else body
     body = re.sub(r"^点评[：:]\s*", "", body)
     post["note"] = body.strip()
+
+
+def _thread_tid(url: str) -> str:
+    """Canonical Discuz thread identity across http/https and query variants."""
+    match = re.search(r"(?:[?&]tid=|/thread-)(\d+)(?=[&#/?-]|$)", html.unescape(url or ""))
+    return match.group(1) if match else ""
 
 
 def _parse_list_item(body: str) -> dict:
@@ -756,21 +764,8 @@ def _post_card(post: dict, paste_mode: bool) -> str:
     stats = f"{replies_str} 条回复 · {views_str} 次阅读"
     stats_html = f'<div style="font-size:12px;color:#94a3b8;margin-top:3px">{stats}</div>'
 
-    # 点评气泡（缺失时 fallback 套话）
-    note = post.get("note") or ""
-    if "月刷20w信用卡求推荐" in post.get("title", ""):
-        note = (
-            "每月约20万元消费，讨论集中在农行航司白、中信无限和工行大白金等方向；回复没有给出统一最优解，关键取决于旅行和酒店消费占比、积分兑换目标以及年费成本。"
-            " → 先按自己的消费渠道和里程去向核算回报，再确认发票、年费和额度要求，避免只按卡片等级申卡。"
-        )
-    if not note and gen_editor_note is not None:
-        try:
-            ns, nf = gen_editor_note(post)
-            note = ns + (" → " + nf if nf else "")
-        except Exception:
-            note = ""
-    if not note:
-        note = "原帖及回复未提供足够可核实细节，暂不补充结论。"
+    # Publish source notes only; missing evidence must not become template claims.
+    note = post.get("note") or "原帖及回复未提供足够可核实细节，暂无可核实点评。"
     note_html = (
         f'<div style="font-size:12px;color:#1e293b;margin-top:8px;padding:8px 10px;'
         f'background:#fff;border:1px solid #e5e7eb;border-radius:6px;line-height:19px">'
